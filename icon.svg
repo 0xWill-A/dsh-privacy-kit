@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Privacy kit: crossed-out eye">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f2f7ff"/>
+      <stop offset="1" stop-color="#d7e5ff"/>
+    </linearGradient>
+    <linearGradient id="eye" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="64" height="64" rx="15" fill="url(#tile)"/>
+  <rect x="1.25" y="1.25" width="61.5" height="61.5" rx="13.75" fill="none" stroke="#bcd2ff" stroke-width="1.5"/>
+
+  <!-- eye outline -->
+  <path d="M9 32C16.5 20.5 25 17 32 17s15.5 3.5 23 15c-7.5 11.5-16 15-23 15S16.5 43.5 9 32z"
+        fill="none" stroke="url(#eye)" stroke-width="4" stroke-linejoin="round"/>
+  <!-- pupil -->
+  <circle cx="32" cy="32" r="6.5" fill="url(#eye)"/>
+
+  <!-- slash: a tile-coloured under-stroke cuts the eye, then the blue stroke draws it -->
+  <path d="M12 12L52 52" stroke="url(#tile)" stroke-width="11" stroke-linecap="round"/>
+  <path d="M12 12L52 52" stroke="#1d4ed8" stroke-width="4.75" stroke-linecap="round"/>
+</svg>

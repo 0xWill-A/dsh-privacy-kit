@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "隐私工具包",
+    "description": "时间上下文化为 UTC，并让所有对外 HTTP(S) 请求通过 Tor 代理。"
+  }
+}

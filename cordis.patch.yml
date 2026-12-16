@@ -1,0 +1,8 @@
+# The shipped time-context row lives inside agent-preset declarations, which a
+# bundle patch cannot address by id, so it stays enabled. This plugin's
+# outermost agent/pre-step listener strips its zone-bearing message and adds the
+# UTC-only replacement instead.
+- insert:
+    - id: privacy-kit
+      name: dsh-privacy-kit
+      config: {}

@@ -1,0 +1,24 @@
+{
+  "name": "dsh-privacy-kit",
+  "version": "1.0.0",
+  "description": "Privacy kit for DeepSeek Harness: UTC-only model time context and Tor egress through the local Orbot HTTP proxy.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

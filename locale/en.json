@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Privacy kit",
+    "description": "Render time context in UTC only and route all outbound HTTP(S) through a Tor proxy."
+  }
+}
