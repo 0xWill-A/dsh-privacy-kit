@@ -1,5 +1,5 @@
 {
-  "name": "dsh-privacy-kit",
+  "name": "dsh-privacy",
   "version": "1.0.0",
   "title": {
     "zh": "隐私工具包",
@@ -10,8 +10,18 @@
     "en": "UTC-only time context, Tor egress for every outbound request, and configurable string redaction of tool results and messages"
   },
   "category": "tools",
-  "tags": ["dev"],
-  "keywords": ["隐私", "privacy", "tor", "utc", "脱敏", "redaction", "匿名"],
+  "tags": [
+    "dev"
+  ],
+  "keywords": [
+    "隐私",
+    "privacy",
+    "tor",
+    "utc",
+    "脱敏",
+    "redaction",
+    "匿名"
+  ],
   "screenshots": [],
   "homepage": "https://github.com/0xWill-A/dsh-privacy-kit"
 }

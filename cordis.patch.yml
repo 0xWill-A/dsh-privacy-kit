@@ -4,5 +4,5 @@
 # UTC-only replacement instead.
 - insert:
     - id: privacy-kit
-      name: dsh-privacy-kit
+      name: dsh-privacy
       config: {}

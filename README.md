@@ -1,4 +1,4 @@
-# dsh-privacy-kit
+# dsh-privacy
 
 A small privacy bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) that does two things:
 
@@ -94,7 +94,7 @@ received — but it also means the agent cannot *use* that secret to log in or f
 **CLI**
 
 ```sh
-dsh plugin --profile <profile> add /path/to/dsh-privacy-kit
+dsh plugin --profile <profile> add /path/to/dsh-privacy
 ```
 
 ### App settings row (dsh-go)
@@ -103,7 +103,7 @@ Some apps build their plugin-settings list from rows they can address in the **p
 
 ```yaml
 - id: privacy-kit
-  name: dsh-privacy-kit
+  name: dsh-privacy
   config:
     utc: true
     tor: true
@@ -207,7 +207,7 @@ Behaviour was verified in a live session on that configuration: the model's cont
 Remove the bundle from the Plugins UI, or:
 
 ```sh
-dsh plugin --profile <profile> remove dsh-privacy-kit
+dsh plugin --profile <profile> remove dsh-privacy
 ```
 
 Next start, the plugin row and both behaviours are gone.
