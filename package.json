@@ -4,6 +4,25 @@
   "description": "Privacy kit for DeepSeek Harness: UTC-only model time context and Tor egress through the local Orbot HTTP proxy.",
   "type": "module",
   "license": "MIT",
+  "author": "0xWill-A",
+  "homepage": "https://github.com/0xWill-A/dsh-privacy-kit#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xWill-A/dsh-privacy-kit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/0xWill-A/dsh-privacy-kit/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-bundle",
+    "dsh-plugin",
+    "privacy",
+    "tor",
+    "utc",
+    "redaction",
+    "anonymous"
+  ],
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
