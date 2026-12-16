@@ -69,6 +69,10 @@ depends on the client. Changes apply live — no restart — as the fields are `
 positives low. Set it to `false` to scrub `Zebra-Case`, `ZEBRA-CASE` and `zebra-case` alike — verified live
 in both directions.
 
+**Verified live.** A file containing the same secret in three forms — exact case, all lowercase, and with
+no space before it — was read through a tool and every occurrence arrived as `[redacted]`, which exercises
+case-insensitive matching, the absence of a word-boundary requirement, and the label fallback all at once.
+
 **Redaction is irreversible by design.** Tool arguments cannot be rewritten (`tools/pre-execute` can only
 allow, deny, cancel or ask), so the model can never expand a placeholder back into a command. That is
 what makes it a privacy boundary rather than a display filter — the agent cannot leak a value it never
