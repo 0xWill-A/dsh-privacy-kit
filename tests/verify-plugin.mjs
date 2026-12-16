@@ -17,6 +17,7 @@ const mod = await import('file:///root/workspace/privacy-kit/index.js')
 const failures = []
 
 const listeners = []
+const postExecuteListeners = []
 const effects = []
 const logs = []
 const ctx = {
@@ -26,8 +27,9 @@ const ctx = {
     error: (m) => logs.push(['error', m]),
   },
   on(event, fn) {
-    if (event !== 'agent/pre-step') throw new Error(`unexpected event: ${event}`)
-    listeners.push(fn)
+    if (event === 'agent/pre-step') listeners.push(fn)
+    else if (event === 'tools/post-execute') postExecuteListeners.push(fn)
+    else throw new Error(`unexpected event: ${event}`)
   },
   effect(fn) {
     effects.push(fn())

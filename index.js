@@ -21,6 +21,13 @@
  *      on one answer, and loopback is bypassed by the same matcher the launcher
  *      uses. Disposal restores the previous dispatcher and environment.
  *
+ *   3. String redaction (`redactStrings`).
+ *      Configured literal strings are replaced with `[redacted:label]` in every
+ *      tool result, and optionally in the messages you send, before the model
+ *      ever sees them. The scrub runs at `tools/post-execute`, which is the
+ *      point the session stores and the model replays, so it cannot be undone by
+ *      re-rendering the structured value later.
+ *
  * The harness packages this plugin needs are resolved from the running
  * installation, so the package declares no dependencies.
  */
@@ -71,6 +78,11 @@ export const Config = z.object({
   torProxyUrl: z.string().default('http://127.0.0.1:8118').description('Orbot HTTP proxy URL. The harness proxy layer refuses SOCKS URLs, so use the HTTP listener (Orbot default port 8118).').volatile(),
   noProxy: z.string().default('localhost,127.0.0.1,::1,[::1]').description('Comma-separated hosts that stay direct. Loopback is always bypassed by the harness.').volatile(),
   failClosed: z.boolean().default(true).description('Keep Tor routing installed even when the proxy is unreachable at startup, so requests fail instead of leaking direct.').volatile(),
+  redactStrings: z.array(z.string()).default([]).description('Strings scrubbed before the model sees them. Write "label=value" to keep a readable label in the placeholder, or just "value". Tool results and, when enabled, your own messages are covered.').volatile(),
+  redactList: z.string().default('').description('Same strings as redactStrings, one per line, for clients that edit free text more easily. Both fields are used; duplicates are harmless.').volatile(),
+  redactUserMessages: z.boolean().default(true).description('Also scrub the strings out of messages you send, not only out of tool results.').volatile(),
+  redactMinLength: z.number().default(4).description('Shortest value that is scrubbed. Shorter entries are ignored so ordinary words are not shredded.').volatile(),
+  redactCaseSensitive: z.boolean().default(true).description('Match the configured strings with exact case. Turn this off to also scrub other casings of the same text, at the cost of more false positives.').volatile(),
 })
 
 /**
@@ -95,6 +107,158 @@ function notify(ctx, level, message) {
   if (logger !== undefined && typeof logger[level] === 'function') logger[level](`${PLUGIN}: ${message}`)
   else if (level === 'warn' || level === 'error') console.error(`${PLUGIN}: ${message}`)
   else console.log(`${PLUGIN}: ${message}`)
+}
+
+/**
+ * Build the redaction plan from configuration.
+ *
+ * Entries are literal, case-sensitive values. `label=value` keeps a readable
+ * label in the placeholder; a plain value yields an unlabelled one. Values are
+ * matched longest-first so a value that contains another is replaced whole.
+ * The plan is cached on its own serialized shape, which makes the per-call cost
+ * a comparison while still honouring live `volatile()` edits.
+ *
+ * @param config - plugin configuration.
+ * @returns the plan, or `undefined` when nothing is configured.
+ */
+function redactionPlan(config) {
+  const arrayField = field(config.redactStrings)
+  const textField = field(config.redactList)
+  const minLength = Number(field(config.redactMinLength) ?? 4)
+  const caseSensitive = field(config.redactCaseSensitive) !== false
+
+  // Defensive flattening. The schema declares string entries, but a settings
+  // form or a hand-edited YAML list has been observed to deliver nested arrays
+  // and other scalars, so anything string-like is used instead of being silently
+  // ignored. Nothing here depends on the schema being loose.
+  const candidates = []
+  const collect = (value, depth) => {
+    if (depth > 8) return
+    if (typeof value === 'string') {
+      for (const line of value.split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (trimmed.length > 0) candidates.push(trimmed)
+      }
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item, depth + 1)
+      return
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') candidates.push(String(value))
+  }
+  collect(arrayField, 0)
+  collect(textField, 0)
+
+  if (candidates.length === 0) return undefined
+
+  const key = JSON.stringify([candidates, minLength, caseSensitive])
+  if (planCache !== undefined && planCache.key === key) return planCache.plan
+
+  const entries = []
+  for (const item of candidates) {
+    if (typeof item !== 'string') continue
+    const match = /^([A-Za-z0-9_.-]{1,32})=([\s\S]+)$/.exec(item)
+    const label = match === null ? undefined : match[1]
+    const value = match === null ? item : match[2]
+    if (value.length === 0 || value.length < minLength) continue
+    entries.push({ label, value })
+  }
+  const seen = new Set()
+  const unique = entries.filter((entry) => {
+    const key = caseSensitive ? entry.value : entry.value.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  unique.sort((a, b) => b.value.length - a.value.length)
+  entries.length = 0
+  entries.push(...unique)
+
+  let plan
+  if (entries.length === 0 && candidates.length > 0 && !warnedPlans.has(key)) {
+    warnedPlans.add(key)
+    console.warn(`${PLUGIN}: ${candidates.length} redaction entries configured but none is usable; check redactMinLength (currently ${minLength}) and that entries are strings`)
+  }
+
+  if (entries.length > 0) {
+    // Longest-first ordering keeps a value that contains another intact; the `i`
+    // flag is what makes case-insensitive matching possible at all.
+    const normalize = (text) => (caseSensitive ? text : text.toLowerCase())
+    const pattern = new RegExp(
+      entries.map((entry) => entry.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
+      caseSensitive ? 'g' : 'gi',
+    )
+    const labels = new Map(entries.map((entry) => [normalize(entry.value), entry.label]))
+    plan = {
+      scrub(text) {
+        if (typeof text !== 'string' || text.length === 0) return text
+        return text.replace(pattern, (found) => {
+          const label = labels.get(normalize(found))
+          return label === undefined ? '[redacted]' : `[redacted:${label}]`
+        })
+      },
+    }
+  }
+  planCache = { key, plan }
+  return plan
+}
+
+/** Last built plan, keyed by the configuration it came from. */
+let planCache
+
+/** Configuration shapes that already produced an "unusable entries" warning. */
+const warnedPlans = new Set()
+
+/**
+ * Scrub the configured strings out of one content-block list.
+ *
+ * Only text-bearing blocks are touched; images and file references carry no
+ * text to match, and rewriting their structure would break rendering.
+ *
+ * @param blocks - content blocks to scrub.
+ * @param plan - redaction plan.
+ * @returns the scrubbed list, or the original list when nothing changed.
+ */
+function scrubBlocks(blocks, plan) {
+  if (!Array.isArray(blocks)) return blocks
+  let changed = false
+  const scrubbed = blocks.map((block) => {
+    if (block === null || typeof block !== 'object') return block
+    if (block.type !== 'text' && block.type !== 'reasoning') return block
+    const text = plan.scrub(block.text)
+    if (text === block.text) return block
+    changed = true
+    return { ...block, text }
+  })
+  return changed ? scrubbed : blocks
+}
+
+/** Scrub the contexts a post-execute decision attaches, or `undefined` when unchanged. */
+function scrubContexts(contexts, plan) {
+  if (!Array.isArray(contexts) || contexts.length === 0) return undefined
+  const scrubbed = scrubMessages(contexts, plan)
+  return scrubbed === contexts ? undefined : scrubbed
+}
+
+/**
+ * Scrub configured strings out of the messages a step would enter with.
+ *
+ * @param messages - the messages proposed for the step.
+ * @param plan - redaction plan.
+ * @returns the scrubbed list, or the original list when nothing changed.
+ */
+function scrubMessages(messages, plan) {
+  let changed = false
+  const scrubbed = messages.map((message) => {
+    if (message === null || typeof message !== 'object') return message
+    if (message.source?.kind === PLUGIN) return message
+    const content = scrubBlocks(message.content, plan)
+    if (content === message.content) return message
+    changed = true
+    return { ...message, content }
+  })
+  return changed ? scrubbed : messages
 }
 
 /**
@@ -189,6 +353,37 @@ async function installTor(ctx, config) {
   notify(ctx, 'info', `outbound HTTP(S) routed through Tor proxy ${rawUrl}`)
 }
 
+/** Failures already reported, so one broken listener does not flood the log. */
+const reportedFailures = new Set()
+
+/**
+ * Run one listener body, reporting a failure once instead of aborting the turn.
+ *
+ * These listeners sit on the hot path of every request. A throw in
+ * `agent/pre-step` aborts the step, so an uncontained bug here makes the whole
+ * harness unusable — which is exactly what an earlier revision did. A failure
+ * now degrades that single feature and is reported with the feature named.
+ *
+ * @param ctx - plugin context.
+ * @param feature - feature name used in the diagnostic.
+ * @param body - the listener body.
+ * @param fallback - value to return when the body throws.
+ * @returns the body's result, or the fallback.
+ */
+async function contained(ctx, feature, body, fallback) {
+  try {
+    return await body()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    const key = `${feature}:${detail}`
+    if (!reportedFailures.has(key)) {
+      reportedFailures.add(key)
+      notify(ctx, 'error', `${feature} failed and was skipped for this request: ${detail}`)
+    }
+    return fallback()
+  }
+}
+
 /**
  * Replace the model-facing time context with a UTC-only message.
  *
@@ -197,12 +392,26 @@ async function installTor(ctx, config) {
  * @param config - plugin configuration.
  * @returns the decision to enter the step with.
  */
-async function utcPreStep(payload, next, config) {
+async function utcPreStep(ctx, payload, next, config) {
   const decision = await next()
+  return contained(ctx, 'UTC time context', () => rewriteTimeMessage(decision, payload, config), () => decision)
+}
+
+/**
+ * Replace the shipped time message with the UTC-only one.
+ *
+ * @param decision - the decision produced by the rest of the waterfall.
+ * @param payload - the pre-step payload.
+ * @param config - plugin configuration.
+ * @returns the rewritten decision.
+ */
+async function rewriteTimeMessage(decision, payload, config) {
   if (decision.kind === 'reject' || payload.signal.aborted) return decision
   if (!field(config.utc)) return decision
 
-  const messages = decision.messages.filter((message) => message?.source?.kind !== 'time-context')
+  const plan = field(config.redactUserMessages) ? redactionPlan(config) : undefined
+  const kept = decision.messages.filter((message) => message?.source?.kind !== 'time-context')
+  const messages = plan === undefined ? kept : scrubMessages(kept, plan)
   const text = `Time sampled while preparing turn ${payload.turn}, step ${payload.step}: ${utcTimestamp(new Date())}\nAll times in this context are UTC. No browser, device, or local time zone is reported.`
 
   return {
@@ -218,6 +427,92 @@ async function utcPreStep(payload, next, config) {
 }
 
 /**
+ * Scrub configured strings out of one tool result.
+ *
+ * The `tools/post-execute` waterfall is the authoritative seam: the result it
+ * returns is what the session stores and what the model reads on replay, so a
+ * scrub here cannot be undone by a later re-render from the structured value.
+ * Prepending makes this listener outermost, so it scrubs whatever the rest of
+ * the waterfall decided.
+ *
+ * @param ctx - plugin context.
+ * @param exec - the dispatched call.
+ * @param result - the dispatch outcome.
+ * @param next - the rest of the waterfall.
+ * @param config - plugin configuration.
+ * @returns the decision to accept the scrubbed result with.
+ */
+async function scrubToolResult(ctx, exec, result, next, config) {
+  const decision = await next()
+  return contained(ctx, 'string redaction', () => applyRedaction(ctx, exec, result, decision, planFor(config)), () => decision)
+}
+
+/** Build the plan once per call so a failure is inside the containment. */
+function planFor(config) {
+  return redactionPlan(config)
+}
+
+/**
+ * Apply redaction to a decided tool result.
+ *
+ * @param ctx - plugin context.
+ * @param exec - the dispatched call.
+ * @param result - the original dispatch outcome.
+ * @param decision - the decision the rest of the waterfall produced.
+ * @param plan - redaction plan, or `undefined` when nothing is configured.
+ * @returns the decision to use.
+ */
+function applyRedaction(ctx, exec, result, decision, plan) {
+  if (plan === undefined) return decision
+
+  if (decision.kind === 'block') {
+    const feedback = scrubBlocks(decision.feedback, plan)
+    const contexts = scrubContexts(decision.additionalContexts, plan)
+    if (feedback === decision.feedback && contexts === undefined) return decision
+    return {
+      ...decision,
+      feedback,
+      ...contexts === undefined ? {} : { additionalContexts: contexts },
+    }
+  }
+
+  if (Object.hasOwn(decision, 'value')) {
+    // A listener replaced the structured value, and a decision cannot carry both
+    // value and content. Render it the way the registry would, then scrub text.
+    try {
+      const tools = ctx.get('tools')
+      const tool = tools?.get(exec.name, exec.agent, exec.toolSet)
+      const rendered = tool?.output?.render(exec.arguments, decision.value)
+      if (Array.isArray(rendered)) {
+        const content = scrubBlocks(rendered, plan)
+        const contexts = scrubContexts(decision.additionalContexts, plan)
+        return {
+          kind: 'accept',
+          content,
+          ...contexts === undefined ? {} : { additionalContexts: contexts },
+        }
+      }
+    } catch {
+      // fall through to the accepted value unchanged
+    }
+    return decision
+  }
+
+  // A decision cannot carry both value and content, so a listener that replaced
+  // content keeps its shape here; anything it attached to additionalContexts is
+  // preserved and scrubbed rather than silently dropped.
+  const source = decision.content ?? result.content
+  const content = scrubBlocks(source, plan)
+  const contexts = scrubContexts(decision.additionalContexts, plan)
+  if (content === source && contexts === undefined) return decision
+  return {
+    kind: 'accept',
+    content,
+    ...contexts === undefined ? {} : { additionalContexts: contexts },
+  }
+}
+
+/**
  * Mount both features.
  *
  * A failure in the network feature is reported and contained so the time
@@ -227,7 +522,8 @@ async function utcPreStep(payload, next, config) {
  * @param config - plugin configuration.
  */
 export async function apply(ctx, config) {
-  ctx.on('agent/pre-step', (payload, next) => utcPreStep(payload, next, config), { prepend: true })
+  ctx.on('agent/pre-step', (payload, next) => utcPreStep(ctx, payload, next, config), { prepend: true })
+  ctx.on('tools/post-execute', (exec, result, next) => scrubToolResult(ctx, exec, result, next, config), { prepend: true })
 
   if (!field(config.tor)) {
     notify(ctx, 'info', 'Tor egress disabled by configuration; requests go direct.')

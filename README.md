@@ -4,6 +4,7 @@ A small privacy bundle for [DeepSeek Harness](https://github.com/deepseek-ai/dee
 
 - **UTC-only time context** — the model never learns your browser, device, or local time zone.
 - **Tor egress** — every outbound HTTP(S) request the harness makes goes through a local Tor proxy (e.g. Orbot).
+- **String redaction** — strings you blacklist appear to the model as `[redacted:label]` in every tool result.
 
 Both are on by default, both are configurable, and both can be switched off independently.
 
@@ -36,6 +37,42 @@ DSH installs its process-wide HTTP dispatcher from proxy variables in the harnes
 - loopback, which is always bypassed so the Web UI and local services never route into a loop.
 
 Disposing the plugin restores the previous dispatcher and environment.
+
+### 3. String redaction
+
+Every configured string is replaced with a placeholder before the model sees it:
+
+```
+the deploy password is [redacted:deploy] and it expires friday
+```
+
+**Why `tools/post-execute` is the right seam.** The durable `tool/result` event is built from
+`result.content` *after* that waterfall runs, so a scrub there is what the session stores *and* what
+the model replays. The structured `value` is not persisted in that event, so a later re-render cannot
+resurrect the original text. The listener prepends, so it scrubs whatever the rest of the waterfall
+decided — including a listener that replaced the structured value.
+
+**What is covered**
+
+| Surface | Covered |
+|---|---|
+| Any tool result — bash, files, web fetch/search, **phone control**, MCP | yes, via `tools/post-execute` |
+| Messages you send (`redactUserMessages`) | yes, via `agent/pre-step` |
+| Images, screenshots, attachments | **no** — pixels carry no text to match |
+| The original values in the session log | **no** — the log keeps what was stored; only the model-facing copy is scrubbed |
+
+**Editing the list.** Both `redactStrings` (array) and `redactList` (one per line) work, and are merged;
+`redactList` exists because a free-text box renders reliably in every settings form, while an array field
+depends on the client. Changes apply live — no restart — as the fields are `volatile()`.
+
+**Case sensitivity.** `redactCaseSensitive: true` (default) matches exact case only, which keeps false
+positives low. Set it to `false` to scrub `Zebra-Case`, `ZEBRA-CASE` and `zebra-case` alike — verified live
+in both directions.
+
+**Redaction is irreversible by design.** Tool arguments cannot be rewritten (`tools/pre-execute` can only
+allow, deny, cancel or ask), so the model can never expand a placeholder back into a command. That is
+what makes it a privacy boundary rather than a display filter — the agent cannot leak a value it never
+received — but it also means the agent cannot *use* that secret to log in or fill a field.
 
 ## Requirements
 
@@ -82,6 +119,11 @@ Check the row is unique: `dsh --profile <profile> --dump-config | grep -c "id: p
 | `torProxyUrl` | `http://127.0.0.1:8118` | Orbot HTTP proxy URL. |
 | `noProxy` | `localhost,127.0.0.1,::1,[::1]` | Hosts that stay direct. Loopback is always bypassed. |
 | `failClosed` | `true` | If the proxy is unreachable at startup, keep Tor routing installed so requests fail instead of leaking direct. |
+| `redactStrings` | `[]` | Strings scrubbed before the model sees them. `label=value` keeps a readable label; a bare `value` yields `[redacted]`. |
+| `redactList` | `""` | The same strings, one per line, for clients that edit free text more easily than arrays. Both fields are used together. |
+| `redactUserMessages` | `true` | Also scrub the strings out of messages you send, not only out of tool results. |
+| `redactMinLength` | `4` | Shortest value that is scrubbed; shorter entries are ignored so ordinary words are not shredded. |
+| `redactCaseSensitive` | `true` | Exact-case matching. Turn it off to also scrub other casings, at the cost of more false positives. |
 
 All fields are declared `.volatile()`, so changes apply without a full remount.
 
@@ -102,6 +144,13 @@ The test loads the real plugin and checks, against stub services:
 5. an invalid proxy URL is reported and contained instead of disabling the plugin.
 
 It clears inherited proxy variables, so it proves the plugin installs Tor itself.
+
+```sh
+node tests/verify-redact.mjs
+```
+
+proves the redaction half: labelled and unlabelled placeholders, blocked feedback, user-message
+scrubbing, non-text blocks untouched, the short-value guard, and an empty configuration being a no-op.
 
 If you cannot import the harness packages from the test, point it at your harness entry script:
 
@@ -124,6 +173,14 @@ The package has **no npm dependencies**: harness packages are resolved from the 
 - If another plugin registers an `agent/pre-step` listener **after** this one and appends its own zone-bearing message, that message is not stripped. The shipped `time-context` plugin is covered.
 - Time messages written to a session **before** installing this bundle stay in that session's history and are replayed. Start a new session for a fully clean context.
 - The client still sends `clientTimeZone` in the request envelope, and the session log stores it. It no longer reaches model context; removing it at the source needs a client-side change.
+- Both listeners are contained: if the time or redaction path throws, that feature is skipped for the
+  request, the failure is reported once with the feature named, and the turn continues. A bug here must
+  never make the harness unusable — an earlier revision did exactly that, and this containment is the
+  lesson from it.
+- Redaction matches literal, case-sensitive values. A value that appears base64-encoded, escaped, or split
+  across a boundary is not matched, and text inside images is never matched.
+- A tool that stores a configured string in its result `meta` keeps it in the log; `meta` is not part of the
+  scrubbed content.
 - Tor adds latency (roughly 1–3 s per request in my tests) and many API providers block Tor exit nodes. Verify your provider through Tor before relying on it.
 - Tested on Linux/Android only. Windows and macOS launchers may need `@deepseek-ai/*` packages installed alongside the bundle if the entry-script fallback is unavailable.
 - The Tor proxy is a **local** dependency: if Orbot is off at boot with `failClosed: true`, network calls fail until it starts.
