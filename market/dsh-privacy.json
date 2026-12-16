@@ -14,13 +14,14 @@
     "dev"
   ],
   "keywords": [
-    "隐私",
     "privacy",
+    "secrets",
     "tor",
     "utc",
-    "脱敏",
     "redaction",
-    "匿名"
+    "dsh",
+    "cordis-plugin",
+    "隐私"
   ],
   "screenshots": [],
   "homepage": "https://github.com/0xWill-A/dsh-privacy-kit"
