@@ -1,6 +1,6 @@
 # dsh-privacy
 
-A small privacy bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) that does two things:
+A small privacy bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) that does 3 things:
 
 - **UTC-only time context** — the model never learns your browser, device, or local time zone.
 - **Tor egress** — every outbound HTTP(S) request the harness makes goes through a local Tor proxy (e.g. Orbot).
