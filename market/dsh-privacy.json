@@ -1,13 +1,13 @@
 {
   "name": "dsh-privacy",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "title": {
     "zh": "隐私工具包",
     "en": "Privacy kit"
   },
   "summary": {
-    "zh": "时间上下文化为 UTC、所有对外请求走 Tor，并可用自定义字符串把工具输出中的敏感内容脱敏成 [redacted]",
-    "en": "UTC-only time context, Tor egress for every outbound request, and configurable string redaction of tool results and messages"
+    "zh": "时间上下文化为 UTC、所有对外请求走 Tor，并可用自定义字符串或正则把工具输出中的敏感内容脱敏成 [redacted]",
+    "en": "UTC-only time context, Tor egress for every outbound request, and configurable literal-string or regex redaction of tool results and messages"
   },
   "category": "tools",
   "tags": [

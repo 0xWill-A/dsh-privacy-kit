@@ -24,7 +24,9 @@
  *   3. String redaction (`redactStrings`).
  *      Configured literal strings are replaced with `[redacted:label]` in every
  *      tool result, and optionally in the messages you send, before the model
- *      ever sees them. The scrub runs at `tools/post-execute`, which is the
+ *      ever sees them. Regular expressions configured in `redactPatterns` run
+ *      after the literal pass, so a plain word list never needs one. The scrub
+ *      runs at `tools/post-execute`, which is the
  *      point the session stores and the model replays, so it cannot be undone by
  *      re-rendering the structured value later.
  *
@@ -83,6 +85,8 @@ export const Config = z.object({
   redactUserMessages: z.boolean().default(true).description('Also scrub the strings out of messages you send, not only out of tool results.').volatile(),
   redactMinLength: z.number().default(4).description('Shortest value that is scrubbed. Shorter entries are ignored so ordinary words are not shredded.').volatile(),
   redactCaseSensitive: z.boolean().default(true).description('Match the configured strings with exact case. Turn this off to also scrub other casings of the same text, at the cost of more false positives.').volatile(),
+  redactPatterns: z.array(z.string()).default([]).description('Regular expressions scrubbed in addition to the literal strings, applied after them. Write "label=pattern" or "label=/pattern/flags"; flags default to "g" (plus "i" when case matching is off).').volatile(),
+  redactPatternList: z.string().default('').description('The same regular expressions, one per line, for clients that edit free text more easily.').volatile(),
 })
 
 /**
@@ -150,9 +154,27 @@ function redactionPlan(config) {
   collect(arrayField, 0)
   collect(textField, 0)
 
-  if (candidates.length === 0) return undefined
+  const patternCandidates = []
+  const collectPatterns = (value, depth) => {
+    if (depth > 8) return
+    if (typeof value === 'string') {
+      for (const line of value.split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (trimmed.length > 0) patternCandidates.push(trimmed)
+      }
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) collectPatterns(item, depth + 1)
+      return
+    }
+  }
+  collectPatterns(field(config.redactPatterns), 0)
+  collectPatterns(field(config.redactPatternList), 0)
 
-  const key = JSON.stringify([candidates, minLength, caseSensitive])
+  if (candidates.length === 0 && patternCandidates.length === 0) return undefined
+
+  const key = JSON.stringify([candidates, patternCandidates, minLength, caseSensitive])
   if (planCache !== undefined && planCache.key === key) return planCache.plan
 
   const entries = []
@@ -176,16 +198,37 @@ function redactionPlan(config) {
   entries.push(...unique)
 
   let plan
-  if (entries.length === 0 && candidates.length > 0 && !warnedPlans.has(key)) {
-    warnedPlans.add(key)
+  if (entries.length === 0 && candidates.length > 0 && !warnedPlans.has(`literal:${key}`)) {
+    warnedPlans.add(`literal:${key}`)
     console.warn(`${PLUGIN}: ${candidates.length} redaction entries configured but none is usable; check redactMinLength (currently ${minLength}) and that entries are strings`)
   }
 
-  if (entries.length > 0) {
+  // Expressions compile once per configuration. An unusable one is dropped on
+  // its own so the rest of the list keeps working, and the report is deduped.
+  const compiled = []
+  const rejected = []
+  for (const item of patternCandidates.slice(0, MAX_PATTERN_LENGTH_ENTRIES)) {
+    if (item.length > MAX_PATTERN_CHARS) {
+      rejected.push(`an entry longer than ${MAX_PATTERN_CHARS} characters`)
+      continue
+    }
+    const parsed = parsePatternEntry(item, caseSensitive ? 'g' : 'gi')
+    try {
+      compiled.push({ regex: new RegExp(parsed.source, parsed.flags), label: parsed.label })
+    } catch (error) {
+      rejected.push(`${JSON.stringify(parsed.source)} (${error instanceof Error ? error.message : String(error)})`)
+    }
+  }
+  if (rejected.length > 0 && !warnedPlans.has(`pattern:${key}`)) {
+    warnedPlans.add(`pattern:${key}`)
+    console.warn(`${PLUGIN}: ${rejected.length} redaction pattern(s) ignored: ${rejected.slice(0, 3).join('; ')}`)
+  }
+
+  if (entries.length > 0 || compiled.length > 0) {
     // Longest-first ordering keeps a value that contains another intact; the `i`
     // flag is what makes case-insensitive matching possible at all.
     const normalize = (text) => (caseSensitive ? text : text.toLowerCase())
-    const pattern = new RegExp(
+    const literalPattern = entries.length === 0 ? undefined : new RegExp(
       entries.map((entry) => entry.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
       caseSensitive ? 'g' : 'gi',
     )
@@ -193,15 +236,61 @@ function redactionPlan(config) {
     plan = {
       scrub(text) {
         if (typeof text !== 'string' || text.length === 0) return text
-        return text.replace(pattern, (found) => {
+        // Literals run first: an ordinary word list keeps working even when a
+        // regular expression in the same configuration is wrong or too broad.
+        let out = literalPattern === undefined ? text : text.replace(literalPattern, (found) => {
           const label = labels.get(normalize(found))
           return label === undefined ? '[redacted]' : `[redacted:${label}]`
         })
+        for (const { regex, label } of compiled) {
+          out = out.replace(regex, label === undefined ? '[redacted]' : `[redacted:${label}]`)
+        }
+        return out
       },
     }
   }
   planCache = { key, plan }
   return plan
+}
+
+/** Most regular expressions one configuration may compile. */
+const MAX_PATTERN_LENGTH_ENTRIES = 64
+
+/** Longest accepted regular expression source, to bound per-call cost. */
+const MAX_PATTERN_CHARS = 512
+
+/**
+ * Split one configured expression into its label, source and flags.
+ *
+ * `label=/pattern/flags`, `label=pattern`, `/pattern/flags` and a bare `pattern`
+ * are all accepted. Flags are de-duplicated, restricted to the ones that change
+ * matching, and always include `g` so every occurrence is replaced.
+ *
+ * @param item - one configured entry.
+ * @param defaultFlags - flags to use when the entry names none.
+ * @returns the label, source and flags to compile.
+ */
+function parsePatternEntry(item, defaultFlags) {
+  let label
+  let body = item
+  const labeled = /^([A-Za-z0-9_.-]{1,32})=([\s\S]+)$/.exec(item)
+  if (labeled !== null) {
+    label = labeled[1]
+    body = labeled[2]
+  }
+  let source = body
+  let flags = defaultFlags
+  const slashed = /^\/([\s\S]+)\/([a-z]*)$/.exec(body)
+  if (slashed !== null) {
+    source = slashed[1]
+    flags = slashed[2] === '' ? defaultFlags : slashed[2]
+  }
+  let clean = ''
+  for (const flag of flags) {
+    if ('dgimsuv'.includes(flag) && !clean.includes(flag)) clean += flag
+  }
+  if (!clean.includes('g')) clean += 'g'
+  return { label, source, flags: clean }
 }
 
 /** Last built plan, keyed by the configuration it came from. */

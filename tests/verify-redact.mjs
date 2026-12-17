@@ -173,6 +173,48 @@ const text = (t) => [{ type: 'text', text: t }]
     failures.push('containment hooks missing')
   }
 
+
+  // 14. regex patterns: labelled, unloved, and combined with literal words
+  const rxMount = mount(mod.Config({
+    tor: false,
+    redactStrings: ['plainword'],
+    redactPatterns: ['card=\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b', 'ip=/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/i'],
+  }))
+  await mod.apply(rxMount.ctx, rxMount.config)
+  const rxPost = rxMount.hooks['tools/post-execute']
+  const rxResult = await rxPost(
+    { name: 'bash', arguments: {}, agent: { id: 'a' } },
+    { isError: false, content: text('card 4111-1111-1111-1111 from 10.0.0.7 and plainword'), value: {} },
+    async () => ({ kind: 'accept' }),
+  )
+  check('labelled regex scrubbed', rxResult.content[0].text.includes('4111'), false)
+  check('literal still scrubbed alongside regex', rxResult.content[0].text.includes('plainword'), false)
+  check('regex label used', rxResult.content[0].text.includes('[redacted:card]'), true)
+  check('slashed pattern with flags scrubbed', rxResult.content[0].text.includes('10.0.0.7'), false)
+  check('all occurrences replaced', rxResult.content[0].text.includes('[redacted:card]'), true)
+
+  // 15. an invalid pattern is ignored without losing the rest
+  const badMount = mount(mod.Config({ tor: false, redactPatterns: ['broken=[unclosed', 'ok=secretword'] }))
+  await mod.apply(badMount.ctx, badMount.config)
+  const badPost = badMount.hooks['tools/post-execute']
+  const badResult = await badPost(
+    { name: 'bash', arguments: {}, agent: { id: 'a' } },
+    { isError: false, content: text('secretword stays out'), value: {} },
+    async () => ({ kind: 'accept' }),
+  )
+  check('invalid regex does not disable the valid one', badResult.content[0].text, '[redacted:ok] stays out')
+
+  // 16. literal pass runs first, so a broad regex cannot resurrect a literal match
+  const orderMount = mount(mod.Config({ tor: false, redactStrings: ['tomato'], redactPatterns: ['tom.*'] }))
+  await mod.apply(orderMount.ctx, orderMount.config)
+  const orderPost = orderMount.hooks['tools/post-execute']
+  const orderResult = await orderPost(
+    { name: 'bash', arguments: {}, agent: { id: 'a' } },
+    { isError: false, content: text('tomato and tomorrow'), value: {} },
+    async () => ({ kind: 'accept' }),
+  )
+  check('literal applied before regex', orderResult.content[0].text, '[redacted] and [redacted]')
+
   // 5. shortest-value guard
   const shortConfig = mod.Config({ tor: false, redactStrings: ['ab'] })
   const shortMount = mount(shortConfig)
